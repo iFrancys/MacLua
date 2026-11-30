@@ -1,0 +1,7 @@
+# Exclude embedded Steam CEF UI assets and macOS installer/packaging scripts
+# from GitHub Linguist statistics so the repository language bar reflects
+# the 100% native Rust codebase.
+assets/steamui/* linguist-vendored
+*.sh linguist-vendored
+scripts/*.sh linguist-vendored
+*.command linguist-vendored
