@@ -2,29 +2,16 @@
 *.swp
 *~
 
-# Build and compilation outputs
-.build/
+# Rust build, fuzz, and local release packaging outputs
 target/
 rust/target/
+rust/fuzz/target/
+rust/fuzz/artifacts/
+rust/fuzz/corpus/
 **/target/
+dist/
 *.tmp
 *.tmp.*
-
-# App bundles and virtual environments
-MacLua.app/
-native/MacLua.app/
-.venv/
-venv/
-env/
-
-# Pytest / Python cache
-__pycache__/
-*.pyc
-*.pyo
-.pytest_cache/
-*.egg-info/
-dist/
-build/
 
 # Local logs and user state
 *.log

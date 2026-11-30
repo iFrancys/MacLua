@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (arm64 + x86_64 universal targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Verify JS syntax, Clippy, and Tests
+        run: |
+          node --check assets/steamui/maclua.js
+          cargo clippy --manifest-path rust/Cargo.toml --all-targets --all-features -- -D warnings
+          cargo test --manifest-path rust/Cargo.toml --all-targets
+
+      - name: Build Universal macOS Installer (.dmg, .zip), Standalone Binary, and Installable Source Archives
+        run: |
+          chmod +x scripts/build-release.sh install.sh uninstall.sh "Install MacLua.command" "Uninstall MacLua.command"
+          ./scripts/build-release.sh
+
+      - name: Extract release notes for tag
+        id: notes
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ ! -f CHANGELOG.md ]; then
+            echo "Release ${TAG}" > release_notes.md
+          else
+            awk -v tag="${TAG#v}" '
+              BEGIN { found=0 }
+              /^## \[/ {
+                if (found) exit
+                if (index($0, "[" tag "]") > 0) { found=1; print; next }
+              }
+              found { print }
+            ' CHANGELOG.md > release_notes.md
+            if [ ! -s release_notes.md ]; then
+              cp CHANGELOG.md release_notes.md
+            fi
+          fi
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file release_notes.md
+          else
+            gh release create "$TAG" dist/* \
+              --title "MacLua ${TAG} — 100% Native Rust, Smart Sources & NotProton" \
+              --notes-file release_notes.md
+          fi

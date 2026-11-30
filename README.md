@@ -1,62 +1,41 @@
-# MacLua: Native Steam Integration & Game Manager for macOS
+# MacLua — 100% Native Rust Steam Manager for macOS
 
-[![Platform](https://img.shields.io/badge/Platform-macOS-black?logo=apple)](https://apple.com)
-[![Python](https://img.shields.io/badge/Python-3.9%2B-blue?logo=python)](https://www.python.org/)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20Universal%20(arm64%20%2B%20x86__64)-black?logo=apple)](https://apple.com)
+[![Rust](https://img.shields.io/badge/Rust-100%25%20Native-orange?logo=rust)](https://www.rust-lang.org/)
+[![Version](https://img.shields.io/badge/Release-v2.0.0-38bdf8)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Steam Client](https://img.shields.io/badge/Steam-CEF%20Remote%20Debugging-1b2838?logo=steam)](https://store.steampowered.com/)
 
-**MacLua** is a lightweight, zero-binary-patch game management utility and in-client Steam enhancement designed exclusively for macOS.
+**MacLua** is a standalone, zero-binary-patch Steam game manager and in-client integration written entirely in Rust for macOS (Apple Silicon & Intel).
 
-It seamlessly integrates with Steam for Mac via local Chromium Embedded Framework (CEF) remote debugging, offline package forging, and direct CDN chunk fetching. MacLua enables users to manage games, offline licenses (`packageinfo.vdf`), depot manifests, and in-place delta updates without touching or modifying the original Steam binary.
+It ships as a single native universal binary with embedded Steam UI assets (`maclua.js` v14 and `maclua.css`), unified SQLite WAL storage, and an async Tokio/Axum bridge daemon. Steam binaries inside `/Applications/Steam.app` are never modified.
 
----
-
-## 🌟 Key Features
-
-- **🎮 Seamless In-Steam Store & Library Integration**:
-  - Injects a native-feeling UI button directly into the official Steam Store header (right beside the Cart button).
-  - Inspect depot lists, install states, and trigger in-place updates without ever leaving Steam.
-  - Multi-language support (English, Italian, German, Spanish, French).
-  - Automatically manages Steam Library entries for managed games.
-  - Keeps the “Lua” Steam collection in sync with managed games using Steam's own collection APIs (diff-only and idempotent: it writes only when something actually changed).
-
-- **⚡ Plug & Play 1-Step Installation**:
-  - Automated `install.sh` handles Python dependencies, LaunchAgent configuration, Steam CEF debugging hooks, and installs a global `maclua` terminal command.
-
-- **🔄 In-Place Delta Updates**:
-  - Updates games without requiring full redownloads or uninstallation.
-  - Compares existing file chunks using Adler32 verification and downloads only modified delta chunks from the Steam CDN, preserving user save data and configuration.
-  - Every update is **tracked with its real outcome** (`updates.json`, shown in the in-Steam panel): when a new build's manifests are not published on public sources yet, MacLua reports it honestly and retries automatically in the background (30-minute backoff) instead of failing silently.
-
-- **🔐 Non-Destructive Offline Licensing**:
-  - Dynamically packages app and depot IDs into local `packageinfo.vdf` using binary KeyValues structures with proper terminator padding and SHA-1 re-hashing.
-  - Self-healing `ensure` engine keeps licenses intact across Steam client updates.
-  - **Race-proof by construction**: all state files are written atomically (unique temp file + `fsync` + atomic rename) and `ensure` runs single-flight under an inter-process lock, so concurrent launches (login agent, bridge sentinel, CLI) can never corrupt `packageinfo.vdf` — the historical cause of "No license" in the Steam client.
-  - When the running Steam client holds stale licenses, MacLua **restarts Steam automatically** to apply them — only when no game is running, with a 10-minute cooldown and an anti-loop cap; otherwise it notifies you.
-
-- **📦 Anonymous Steam CDN Chunk Fetcher**:
-  - Downloads encrypted content chunks directly from official Steam CDN endpoints.
-  - High-performance AES-256 decryption, multi-format decompression (`VZa`, `VSZa`, `ZIP`), and parallel chunk assembly.
-
-- **🛡️ 100% Safe & Reversible**:
-  - Zero modifications to `/Applications/Steam.app` binaries.
-  - Easily revert to a 100% stock Steam configuration at any time using `./uninstall.sh`.
+> **Upgrading from v1.0.0 (Python)?** Your settings, API keys, managed `.lua` files, and snapshots migrate automatically—no manual cleanup needed. See [CHANGELOG.md](CHANGELOG.md) for everything changed since v1.0.0.
 
 ---
 
-## 📋 Requirements
+## Quick Download & Install
 
-- **Operating System**: macOS 11.0 (Big Sur) or newer (Apple Silicon & Intel supported).
-- **Python**: Python 3.9 or higher (standard library + `pycryptodome` and `zstandard`).
-- **Steam**: Official Steam for macOS installed (`/Applications/Steam.app`).
+Choose the option that fits you best—**no Python or Rust required** for options 1 and 2:
 
----
+### Option 1 — Graphical 1-Click Installer (Recommended)
 
-## 🚀 Quick Start
+1. Open the **[Latest GitHub Release](https://github.com/iFrancys/MacLua/releases/latest)** and download **`MacLua-v2.0.0-macOS-Installer.dmg`** (or the `.zip`).
+2. Open the disk image and double-click **`Install MacLua.app`**.
+   - *(If macOS Gatekeeper asks about an unsigned app, right-click `Install MacLua.app` → **Open**, or use Option 2 below.)*
+3. Click **Install MacLua**, then **Restart Steam Now**.
+4. Open Steam → **Store** → click the **MacLua icon** next to the Cart button!
 
-### 1. Installation
+### Option 2 — One-Line Terminal Installer (Automatic)
 
-Clone the repository and run the automated installer:
+Downloads the official universal macOS binary (`arm64` + `x86_64`), verifies its SHA-256 checksum, installs `maclua`, configures Steam CEF integration, and starts the background daemon:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/iFrancys/MacLua/main/install.sh | bash
+```
+
+### Option 3 — Installable Source Code / Build from Source
+
+Download `MacLua-v2.0.0-source-installable.zip` from [Releases](https://github.com/iFrancys/MacLua/releases/latest) (or clone the repo) and double-click **`Install MacLua.command`**, or run:
 
 ```bash
 git clone https://github.com/iFrancys/MacLua.git
@@ -64,132 +43,76 @@ cd MacLua
 ./install.sh
 ```
 
-The installer will:
-1. Verify macOS and Python 3.9+ environment.
-2. Install required Python packages (`pycryptodome`, `zstandard`).
-3. Enable Steam CEF debugging mode.
-4. Deploy the background bridge daemon (`~/Library/LaunchAgents/dev.maclua.bridge.plist`).
-5. Create a global `maclua` CLI command in `~/.local/bin/maclua`.
-6. Offer to restart Steam automatically.
+> Building locally from source requires the Rust toolchain (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`). If Rust is not installed, `./install.sh` automatically falls back to downloading the official prebuilt universal binary.
 
-### 2. Configure Manifest Source (Optional)
+### Clean Uninstall
 
-If using a remote manifest repository, configure your access key:
+Double-click **`Uninstall MacLua.app`** (from the DMG) or run `./uninstall.sh` to disable the Steam hook, unload LaunchAgents, remove the binary/symlinks, and restore Steam to vanilla state.
+
+---
+
+## Core Capabilities
+
+- **Smart Multi-Source Manifest Engine**:
+  - Separate, independent API keys for **Hubcap** (`hubcapmanifest.com`) and **Morrenus** (`manifest.morrenus.xyz`, configurable base URL), alongside free **Sushi** and **Ryuu** databases.
+  - In `auto` mode, queries all configured sources in parallel, inspects manifest `creation_time`, live `appinfo.vdf` target GIDs, and native macOS depot coverage, and automatically selects and merges the newest build.
+- **Windows Games & NotProton Integration**:
+  - Distinguishes native macOS games (including official Intel/Rosetta 2 builds) from Windows-only games and Windows-only manifests using `appinfo.vdf` (`common/oslist`, `manifests/public/gid`) and staged manifest inspection.
+  - Displays a clear warning pop-up inside Steam when adding a Windows manifest:
+    - Detects your Mac chip, RAM, macOS version, and **CrossOver** installation to configure **[NotProton](https://github.com/NotProtonNot/NotProton)** automatically (**Rosetta** default, optional **FEX** on Apple Silicon macOS 26+) via surgical `CompatToolMapping` updates in `config.vdf`.
+    - When CrossOver is not installed, detects and links free open-source alternatives for macOS: **Kegworks / Sikarugir**, **Whisky**, **Heroic Games Launcher**, **Mythic**, **Wine**, and related projects credited in NotProton's README (**Kaon** and **Neutron**).
+  - **License notice**: MacLua is MIT-licensed and never vendors or bundles NotProton code or binaries. NotProton is an external companion app licensed under **GPLv3 + Valve Steamworks SDK License**, installed on demand from official upstream GitHub Releases (`brew install --cask notprotonnot/notproton/notproton` or `maclua notproton install`).
+- **5-Language In-Steam Store & Library Integration**:
+  - Full localization in **English, Italiano, Deutsch, Español, and Français** (`maclua.js` v14).
+  - Injects the MacLua Settings icon beside the Steam Store Cart over local CDP (`127.0.0.1:8080`) and keeps managed games + the `"Lua"` collection synchronized safely in `SharedJSContext`.
+- **Streaming In-Place Delta Updates**:
+  - Downloads encrypted Steam CDN chunks asynchronously with connection pooling and streaming `seek` + `read_exact` Steam Adler-32 verification (constant memory usage even on 60+ GB games).
+  - Tracks real update status (`ok`, `pending`, `updating`, `error`) with 30-minute automatic retry backoff.
+- **Race-Proof Offline Licensing & Security Hardening**:
+  - Parses Steam's binary `appinfo.vdf` (v27/v28/v29) and `packageinfo.vdf` (v28) natively, running `ensure` single-flight under a kernel `flock` lock (`ensure.lock`).
+  - Monitors both `packageinfo.vdf` and `config.vdf` so stripped licenses or depot keys heal automatically.
+  - Fail-closed OS CSPRNG (`getrandom`) bridge tokens, constant-time auth (`subtle`), `0600` atomic writes, `0700` private logs (`~/Library/Logs/MacLua/`), decompression-bomb limits, depth caps, and path traversal / symlink guards.
+
+---
+
+## Common CLI Commands
 
 ```bash
-maclua config set-key
+maclua doctor                            # Verify Steam, appinfo/packageinfo, keys, DB & hardware
+maclua search "<game>"                   # Search Steam Store (auto-resolves DLCs to base games)
+maclua add --appid <id>                  # Fetch latest manifests across sources & apply licenses
+maclua update <appid> [-j 8] [--windows] # Streaming in-place delta update (macOS or Windows depots)
+maclua verify <appid>                    # Streaming Adler-32 integrity check of installed files
+maclua status [appid]                    # Inspect managed games and license health
+maclua ensure                            # Reapply licenses, manifests, and depot keys (single-flight)
+maclua depots <appid>                    # Inspect depots, OS targets, keys, and staged manifests
+maclua config show                       # Check Hubcap and Morrenus key status (masked)
+maclua config set-hubcap-key             # Save Hubcap API key independently (0600 permissions)
+maclua config set-morrenus-key           # Save Morrenus API key independently (0600 permissions)
+maclua notproton status|install|configure # Detect Mac/CrossOver, install NotProton, or map Windows app
+maclua steam-hook status|restart         # Check CDP status or cleanly restart Steam with CEF enabled
+maclua bridge serve [--port 6767]        # Run the local bridge HTTP daemon + CDP sentinel
+maclua agent install|remove|status       # Manage login ensure LaunchAgent
 ```
 
-*(Keys are stored securely with `0600` permissions in `~/Library/Application Support/MacLua/config.json`).*
+All commands accept `--json` for machine-readable output.
 
 ---
 
-## 🖥️ In-Steam User Interface
-
-Once installed and Steam is launched:
-1. Open any game page in the **Steam Store** (e.g. Stray, Geometry Dash).
-2. Look at the top right of the store page, adjacent to the Cart button: you will see the square **MacLua Logo**.
-3. Click the icon to open the MacLua in-Steam drawer:
-   - View game depots, depot keys, and staged manifests.
-   - Click **Install** to register the game with Steam.
-   - Click **Update** to perform in-place chunk updates.
-   - Click **Repair Library** if games ever need license re-application.
-
----
-
-## ⌨️ CLI Command Reference
-
-MacLua provides a clean, fully-featured command-line interface:
-
-| Command | Description |
-|---|---|
-| `maclua search <query>` | Search the Steam catalog for game AppIDs and metadata |
-| `maclua add --appid <id>` | Download Lua depot definition and manifests from configured source |
-| `maclua add --appid <id> --lua <path>` | Import a game from a local `.lua` file |
-| `maclua install <appid>` | Download chunks, verify integrity, and assemble game in `steamapps/common` |
-| `maclua update <appid>` | In-place delta update: downloads only modified chunks without reinstalling |
-| `maclua verify <appid>` | Adler32 integrity check of all installed depot files on disk |
-| `maclua status [appid]` | Display installation status, depot details, and license registration |
-| `maclua remove <appid>` | Remove game from MacLua tracking and managed packages |
-| `maclua ensure` | Re-apply licenses and manifests to `packageinfo.vdf` (idempotent) |
-| `maclua steam-hook status` | Check status of Steam CEF debugging, CDP port (8080), and bridge daemon |
-| `maclua steam-hook restart` | Gracefully restart Steam with remote debugging enabled |
-| `maclua doctor` | Comprehensive diagnostic check of Steam paths, permissions, and dependencies |
-
----
-
-## 🏗️ Architecture & How It Works
-
-MacLua operates non-invasively through four core components:
-
-```
-┌────────────────────────────────────────────────────────┐
-│                      Steam Client                      │
-│   ┌───────────────────────┐  ┌───────────────────────┐ │
-│   │ Store (CEF Web Page)  │  │ Library (Steam Client)│ │
-│   │   [MacLua UI Button]  │  │   [Managed AppIDs]    │ │
-│   └───────────▲───────────┘  └───────────▲───────────┘ │
-└───────────────┼──────────────────────────┼─────────────┘
-                │ Chrome DevTools Protocol │ packageinfo.vdf
-                │ (CDP ws://127.0.0.1:8080)│ (Binary KeyValues)
-┌───────────────┴──────────────────────────┴─────────────┐
-│                   MacLua Core Engine                   │
-│                                                        │
-│  • core/bridge.py    : Local RPC + CEF Tab Injector    │
-│  • core/license.py   : Binary VDF offline packaging    │
-│  • core/fetch.py     : Anonymous Steam CDN downloader  │
-│  • core/updates.py   : Delta chunk calculator & update │
-│  • core/manifest.py  : Depot manifest parser & stager  │
-│  • core/steamhook.py : CEF debugging & LaunchAgent mgr │
-└────────────────────────────────────────────────────────┘
-```
-
-1. **CEF Remote Debugging (`core/steamhook.py`, `core/cdp.py`)**:
-   Enables Steam's built-in Chromium remote debugging port (`8080`). The MacLua bridge connects via WebSocket using the Chrome DevTools Protocol (CDP) to inject the custom store UI into storefront views on navigation.
-2. **Offline Licensing (`core/license.py`)**:
-   Injects managed AppIDs and DepotIDs directly into `package0` in `packageinfo.vdf` and creates synthetic subscription packages. Preserves existing checksums and changenumbers to prevent Steam from invalidating the cache.
-3. **Chunk Fetching & Cryptography (`core/fetch.py`)**:
-   Fetches encrypted raw chunks directly from `http://content<n>.steampowered.com/depot/<depot_id>/chunk/<sha1>`. Decrypts chunks with depot-specific AES-256 keys, decompresses with Zstandard/ZIP, and validates Adler32 checksums before writing to disk.
-4. **Delta Updates (`core/updates.py`)**:
-   Parses both the local depot manifest and the target depot manifest. Instead of rewriting unchanged files, it computes chunk-level diffs, downloads only new/modified chunks, and updates the `appmanifest_<appid>.acf` file directly.
-
----
-
-## 🧹 Uninstallation
-
-To completely remove MacLua and restore Steam to its original state:
+## Building Release Assets & Development
 
 ```bash
-./uninstall.sh
+# Strict lint (zero warnings, zero unwrap/expect/panic in production code)
+cargo clippy --manifest-path rust/Cargo.toml --all-targets --all-features -- -D warnings
+
+# Run all 45 unit, integration, live Steam format, and fuzz-regression tests
+cargo test --manifest-path rust/Cargo.toml --all-targets
+
+# Package universal macOS .dmg, .zip, standalone tarball, installable source archives & SHA256SUMS.txt
+./scripts/build-release.sh
+
+# Optional: continuous libFuzzer run (requires nightly + cargo-fuzz)
+cd rust && cargo +nightly fuzz run fuzz_parsers
 ```
 
-Or manually via CLI:
-```bash
-maclua steam-hook disable
-```
-
-This unloads the background LaunchAgent daemon, removes the global CLI launcher, removes CEF debugging flags, and leaves Steam completely unhooked.
-
----
-
-## 🧪 Testing
-
-MacLua includes a comprehensive test suite covering CLI commands, licensing engine, manifest parsing, CDP injection, and delta updates:
-
-```bash
-python3 -m pytest tests/
-```
-
-*All unit tests use local mock fixtures and HTTP servers without external network dependencies.*
-
----
-
-## 📄 License
-
-This project is licensed under the [MIT License](LICENSE) — see the [LICENSE](LICENSE) file for details.
-
-## ⚠️ Disclaimer
-
-MacLua is developed for technical research, interoperability, and offline archival management on macOS. Please support game developers by purchasing original titles on Steam.
-
-AI was used to write code for this project. I’d also like to point out that I don’t have much time to keep up with the project, so I’d love for the community to maintain and improve it. So if you find any bugs or have ideas for improvements, that’s great for everyone :D
+For full version history, see [CHANGELOG.md](CHANGELOG.md).

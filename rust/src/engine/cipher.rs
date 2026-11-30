@@ -1,8 +1,12 @@
 //! Steam chunk decryption pipeline: AES-256-ECB IV derivation and AES-256-CBC with PKCS7.
+//!
+//! Decrypts in-place inside a single allocated buffer (zero double-copy) and
+//! zeroizes the derived IV after use.
 
 use aes::cipher::{BlockDecrypt, BlockDecryptMut, KeyInit, KeyIvInit};
 use aes::Aes256;
 use cbc::Decryptor;
+use zeroize::Zeroize;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CipherError {
@@ -21,7 +25,7 @@ pub fn decrypt_chunk(cipher_text: &[u8], key: &[u8]) -> Result<Vec<u8>, CipherEr
     if key.len() != 32 {
         return Err(CipherError::InvalidKeyLength);
     }
-    if cipher_text.len() < 32 || cipher_text.len() % 16 != 0 {
+    if cipher_text.len() < 32 || !cipher_text.len().is_multiple_of(16) {
         return Err(CipherError::InvalidCipherLength(cipher_text.len()));
     }
 
@@ -31,16 +35,20 @@ pub fn decrypt_chunk(cipher_text: &[u8], key: &[u8]) -> Result<Vec<u8>, CipherEr
     iv.copy_from_slice(&cipher_text[..16]);
     let mut block = aes::Block::from(iv);
     cipher_block.decrypt_block(&mut block);
-    let iv_derived: [u8; 16] = block.into();
+    let mut iv_derived: [u8; 16] = block.into();
 
-    // Step 2: CBC decrypt remaining payload with derived IV
+    // Step 2: CBC decrypt remaining payload in-place with derived IV (single allocation)
     let cbc_decryptor = Decryptor::<Aes256>::new(key.into(), &iv_derived.into());
-    let mut buf = cipher_text[16..].to_vec();
-    let plain = cbc_decryptor
-        .decrypt_padded_mut::<aes::cipher::block_padding::Pkcs7>(&mut buf)
-        .map_err(|_| CipherError::InvalidPadding)?;
+    iv_derived.zeroize();
+    iv.zeroize();
 
-    Ok(plain.to_vec())
+    let mut buf = cipher_text[16..].to_vec();
+    let plain_len = cbc_decryptor
+        .decrypt_padded_mut::<aes::cipher::block_padding::Pkcs7>(&mut buf)
+        .map_err(|_| CipherError::InvalidPadding)?
+        .len();
+    buf.truncate(plain_len);
+    Ok(buf)
 }
 
 /// Encrypts a plaintext chunk for testing and roundtrip verification.
@@ -49,13 +57,11 @@ pub fn encrypt_chunk_for_test(plain_text: &[u8], key: &[u8], raw_iv_seed: &[u8; 
     use aes::cipher::{BlockEncrypt, BlockEncryptMut};
     use cbc::Encryptor;
 
-    // ECB encrypt the raw_iv_seed to create the first 16 bytes of the chunk
     let cipher_block = Aes256::new(key.into());
     let mut ecb_block = aes::Block::from(*raw_iv_seed);
     cipher_block.encrypt_block(&mut ecb_block);
     let first_16: [u8; 16] = ecb_block.into();
 
-    // CBC encrypt the plaintext using raw_iv_seed as IV
     let cbc_encryptor = Encryptor::<Aes256>::new(key.into(), raw_iv_seed.into());
     let mut buf = vec![0u8; plain_text.len() + 16];
     let encrypted = cbc_encryptor
@@ -73,7 +79,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_roundtrip_decrypt() {
+    fn roundtrip_decrypt_matches_plaintext() {
         let key = [0x42u8; 32];
         let raw_iv = [0x11u8; 16];
         let original_data = b"Steam chunk data to encrypt and decrypt with PKCS7";
@@ -84,9 +90,19 @@ mod tests {
     }
 
     #[test]
-    fn test_invalid_length() {
+    fn rejects_invalid_lengths_and_keys() {
         let key = [0x42u8; 32];
-        assert!(decrypt_chunk(&[0u8; 15], &key).is_err());
-        assert!(decrypt_chunk(&[0u8; 31], &key).is_err());
+        assert!(matches!(
+            decrypt_chunk(&[0u8; 15], &key),
+            Err(CipherError::InvalidCipherLength(15))
+        ));
+        assert!(matches!(
+            decrypt_chunk(&[0u8; 31], &key),
+            Err(CipherError::InvalidCipherLength(31))
+        ));
+        assert!(matches!(
+            decrypt_chunk(&[0u8; 32], &[0u8; 16]),
+            Err(CipherError::InvalidKeyLength)
+        ));
     }
 }

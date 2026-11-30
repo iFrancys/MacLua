@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-lint:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Verify embedded Steam UI JavaScript syntax
+        run: node --check assets/steamui/maclua.js
+
+      - name: Run Clippy (strict warnings-as-errors)
+        run: cargo clippy --manifest-path rust/Cargo.toml --all-targets --all-features -- -D warnings
+
+      - name: Run all unit, integration, and fuzz-regression tests
+        run: cargo test --manifest-path rust/Cargo.toml --all-targets

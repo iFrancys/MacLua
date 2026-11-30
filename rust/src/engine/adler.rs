@@ -11,8 +11,8 @@ pub fn steam_adler32(data: &[u8]) -> u32 {
     let mut s1: u32 = 0;
     let mut s2: u32 = 0;
 
-    let mut chunks = data.chunks_exact(NMAX);
-    for chunk in chunks.by_ref() {
+    let (chunks, remainder) = data.as_chunks::<NMAX>();
+    for chunk in chunks {
         for &b in chunk {
             s1 += b as u32;
             s2 += s1;
@@ -21,7 +21,6 @@ pub fn steam_adler32(data: &[u8]) -> u32 {
         s2 %= BASE;
     }
 
-    let remainder = chunks.remainder();
     for &b in remainder {
         s1 += b as u32;
         s2 += s1;

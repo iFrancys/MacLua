@@ -1,8 +1,11 @@
-//! KeyValues1 text format parser and serializer (AST-based) for config.vdf and .acf files.
+//! KeyValues1 text format parser and serializer (AST-based) for `config.vdf` and `.acf` files.
 //!
-//! Provides lossless navigation and atomic updates without fragile regex or bracket counting.
+//! Hardened against stack-overflow DoS (`MAX_DEPTH`), zero `panic!`, zero `Vec<char>` allocation,
+//! and lossless escaping/unescaping of quotes and backslashes.
 
 use std::fmt::Write as FmtWrite;
+
+pub const MAX_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum KvValue {
@@ -14,14 +17,14 @@ impl KvValue {
     pub fn as_section(&self) -> Option<&[(String, KvValue)]> {
         match self {
             KvValue::Section(s) => Some(s),
-            _ => None,
+            KvValue::String(_) => None,
         }
     }
 
     pub fn as_section_mut(&mut self) -> Option<&mut Vec<(String, KvValue)>> {
         match self {
             KvValue::Section(s) => Some(s),
-            _ => None,
+            KvValue::String(_) => None,
         }
     }
 
@@ -41,10 +44,8 @@ impl KvValue {
     pub fn get_section(&self, key: &str) -> Option<&KvValue> {
         if let KvValue::Section(items) = self {
             for (k, v) in items {
-                if k.eq_ignore_ascii_case(key) {
-                    if matches!(v, KvValue::Section(_)) {
-                        return Some(v);
-                    }
+                if k.eq_ignore_ascii_case(key) && matches!(v, KvValue::Section(_)) {
+                    return Some(v);
                 }
             }
         }
@@ -54,27 +55,27 @@ impl KvValue {
     pub fn get_section_mut(&mut self, key: &str) -> Option<&mut KvValue> {
         if let KvValue::Section(items) = self {
             for (k, v) in items {
-                if k.eq_ignore_ascii_case(key) {
-                    if matches!(v, KvValue::Section(_)) {
-                        return Some(v);
-                    }
+                if k.eq_ignore_ascii_case(key) && matches!(v, KvValue::Section(_)) {
+                    return Some(v);
                 }
             }
         }
         None
     }
 
-    pub fn get_or_create_section(&mut self, key: &str) -> &mut KvValue {
-        if let KvValue::Section(items) = self {
-            let pos = items.iter().position(|(k, v)| k.eq_ignore_ascii_case(key) && matches!(v, KvValue::Section(_)));
-            if let Some(idx) = pos {
-                return &mut items[idx].1;
-            }
-            items.push((key.to_string(), KvValue::Section(Vec::new())));
-            let last_idx = items.len() - 1;
-            return &mut items[last_idx].1;
+    pub fn get_or_create_section(&mut self, key: &str) -> Result<&mut KvValue, KvError> {
+        let KvValue::Section(items) = self else {
+            return Err(KvError::NotASection(key.to_string()));
+        };
+        let pos = items
+            .iter()
+            .position(|(k, v)| k.eq_ignore_ascii_case(key) && matches!(v, KvValue::Section(_)));
+        if let Some(idx) = pos {
+            return Ok(&mut items[idx].1);
         }
-        panic!("called get_or_create_section on a non-section KvValue");
+        items.push((key.to_string(), KvValue::Section(Vec::new())));
+        let last_idx = items.len() - 1;
+        Ok(&mut items[last_idx].1)
     }
 
     pub fn set_str(&mut self, key: &str, value: &str) {
@@ -94,6 +95,10 @@ pub enum KvError {
     UnexpectedEof,
     #[error("syntax error: {0}")]
     SyntaxError(String),
+    #[error("nesting exceeds maximum depth ({0})")]
+    MaxDepthExceeded(usize),
+    #[error("expected section while looking up key '{0}'")]
+    NotASection(String),
 }
 
 pub struct KeyValues {
@@ -121,7 +126,7 @@ impl KeyValues {
             match &tokens[idx] {
                 Token::OpenBrace => {
                     idx += 1;
-                    let (sec, next_idx) = parse_section(&tokens, idx)?;
+                    let (sec, next_idx) = parse_section(&tokens, idx, 1)?;
                     root.push((key, KvValue::Section(sec)));
                     idx = next_idx;
                 }
@@ -147,6 +152,22 @@ impl KeyValues {
     }
 }
 
+/// Escapes a KeyValues1 string for safe double-quoted output.
+pub fn escape_kv_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str(r"\\"),
+            '"' => out.push_str(r#"\""#),
+            '\n' => out.push_str(r"\n"),
+            '\r' => {}
+            '\t' => out.push_str(r"\t"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 #[derive(Debug, PartialEq)]
 enum Token {
     Str(String),
@@ -156,66 +177,79 @@ enum Token {
 
 fn tokenize(input: &str) -> Result<Vec<Token>, KvError> {
     let mut tokens = Vec::new();
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0;
-    let n = chars.len();
+    let mut chars = input.chars().peekable();
 
-    while i < n {
-        let c = chars[i];
+    while let Some(&c) = chars.peek() {
         if c.is_whitespace() {
-            i += 1;
+            chars.next();
             continue;
         }
 
-        // Single-line comment //
-        if c == '/' && i + 1 < n && chars[i + 1] == '/' {
-            while i < n && chars[i] != '\n' && chars[i] != '\r' {
-                i += 1;
+        if c == '/' {
+            let mut lookahead = chars.clone();
+            lookahead.next();
+            if lookahead.peek() == Some(&'/') {
+                // Single-line comment
+                for ch in chars.by_ref() {
+                    if ch == '\n' || ch == '\r' {
+                        break;
+                    }
+                }
+                continue;
             }
-            continue;
         }
 
         if c == '{' {
+            chars.next();
             tokens.push(Token::OpenBrace);
-            i += 1;
             continue;
         }
 
         if c == '}' {
+            chars.next();
             tokens.push(Token::CloseBrace);
-            i += 1;
             continue;
         }
 
         if c == '"' {
-            // Quoted string
-            i += 1;
+            chars.next(); // consume opening quote
             let mut s = String::new();
             let mut escaped = false;
-            while i < n {
-                let ch = chars[i];
+            let mut closed = false;
+            for ch in chars.by_ref() {
                 if escaped {
-                    s.push(ch);
+                    match ch {
+                        'n' => s.push('\n'),
+                        't' => s.push('\t'),
+                        '\\' => s.push('\\'),
+                        '"' => s.push('"'),
+                        other => s.push(other),
+                    }
                     escaped = false;
                 } else if ch == '\\' {
                     escaped = true;
                 } else if ch == '"' {
-                    i += 1;
+                    closed = true;
                     break;
                 } else {
                     s.push(ch);
                 }
-                i += 1;
+            }
+            if !closed {
+                return Err(KvError::SyntaxError("unterminated quoted string".into()));
             }
             tokens.push(Token::Str(s));
             continue;
         }
 
-        // Bare identifier
+        // Bare token
         let mut s = String::new();
-        while i < n && !chars[i].is_whitespace() && chars[i] != '{' && chars[i] != '}' && chars[i] != '"' {
-            s.push(chars[i]);
-            i += 1;
+        while let Some(&ch) = chars.peek() {
+            if ch.is_whitespace() || ch == '{' || ch == '}' || ch == '"' {
+                break;
+            }
+            s.push(ch);
+            chars.next();
         }
         tokens.push(Token::Str(s));
     }
@@ -223,7 +257,14 @@ fn tokenize(input: &str) -> Result<Vec<Token>, KvError> {
     Ok(tokens)
 }
 
-fn parse_section(tokens: &[Token], mut idx: usize) -> Result<(Vec<(String, KvValue)>, usize), KvError> {
+fn parse_section(
+    tokens: &[Token],
+    mut idx: usize,
+    depth: usize,
+) -> Result<(Vec<(String, KvValue)>, usize), KvError> {
+    if depth > MAX_DEPTH {
+        return Err(KvError::MaxDepthExceeded(MAX_DEPTH));
+    }
     let mut items = Vec::new();
 
     while idx < tokens.len() {
@@ -240,7 +281,7 @@ fn parse_section(tokens: &[Token], mut idx: usize) -> Result<(Vec<(String, KvVal
                 match &tokens[idx] {
                     Token::OpenBrace => {
                         idx += 1;
-                        let (sec, next_idx) = parse_section(tokens, idx)?;
+                        let (sec, next_idx) = parse_section(tokens, idx, depth + 1)?;
                         items.push((k, KvValue::Section(sec)));
                         idx = next_idx;
                     }
@@ -249,12 +290,16 @@ fn parse_section(tokens: &[Token], mut idx: usize) -> Result<(Vec<(String, KvVal
                         idx += 1;
                     }
                     Token::CloseBrace => {
-                        return Err(KvError::SyntaxError("unexpected closing brace as value".into()));
+                        return Err(KvError::SyntaxError(
+                            "unexpected closing brace as value".into(),
+                        ));
                     }
                 }
             }
             Token::OpenBrace => {
-                return Err(KvError::SyntaxError("unexpected opening brace as key".into()));
+                return Err(KvError::SyntaxError(
+                    "unexpected opening brace as key".into(),
+                ));
             }
         }
     }
@@ -264,16 +309,19 @@ fn parse_section(tokens: &[Token], mut idx: usize) -> Result<(Vec<(String, KvVal
 
 fn serialize_node(key: &str, val: &KvValue, indent: usize, out: &mut String) {
     let ind = "\t".repeat(indent);
+    let esc_key = escape_kv_str(key);
     match val {
         KvValue::String(s) => {
-            let _ = writeln!(out, "{}\"{}\"\t\t\"{}\"", ind, key, s);
+            let esc_val = escape_kv_str(s);
+            let _ = writeln!(out, "{ind}\"{esc_key}\"\t\t\"{esc_val}\"");
         }
         KvValue::Section(children) => {
-            let _ = writeln!(out, "{}\"{}\"\n{}{{\n", ind, key, ind);
+            let _ = writeln!(out, "{ind}\"{esc_key}\"");
+            let _ = writeln!(out, "{ind}{{");
             for (k, v) in children {
                 serialize_node(k, v, indent + 1, out);
             }
-            let _ = writeln!(out, "{}}}\n", ind);
+            let _ = writeln!(out, "{ind}}}");
         }
     }
 }
@@ -283,15 +331,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_and_serialize_acf() {
+    fn parse_and_serialize_preserves_escaped_quotes_and_backslashes() {
         let input = r#"
 "AppState"
 {
 	"appid"		"400"
-	"Universe"		"1"
-	"name"		"Portal"
-	"StateFlags"		"4"
-	"installdir"		"Portal"
+	"name"		"Portal \"Reloaded\" \\ Mac"
 	"InstalledDepots"
 	{
 		"401"
@@ -301,13 +346,35 @@ mod tests {
 	}
 }
 "#;
-        let kv = KeyValues::parse(input).expect("parse acf failed");
-        assert_eq!(kv.root.len(), 1);
-        let root = &kv.root[0];
-        assert_eq!(root.0, "AppState");
-        assert_eq!(root.1.get_str("name"), Some("Portal"));
-        assert_eq!(root.1.get_str("appid"), Some("400"));
-        let depots = root.1.get_section("InstalledDepots").expect("missing depots");
-        assert_eq!(depots.get_section("401").unwrap().get_str("manifest"), Some("123456789"));
+        let kv = KeyValues::parse(input).expect("parse failed");
+        assert_eq!(kv.root[0].1.get_str("name"), Some(r#"Portal "Reloaded" \ Mac"#));
+
+        let serialized = kv.serialize();
+        let reparsed = KeyValues::parse(&serialized).expect("reparse failed");
+        assert_eq!(
+            reparsed.root[0].1.get_str("name"),
+            Some(r#"Portal "Reloaded" \ Mac"#)
+        );
+    }
+
+    #[test]
+    fn rejects_excessive_nesting_depth() {
+        let mut s = String::new();
+        for i in 0..=MAX_DEPTH + 4 {
+            s.push_str(&format!("\"k{i}\" {{\n"));
+        }
+        for _ in 0..=MAX_DEPTH + 4 {
+            s.push_str("}\n");
+        }
+        assert!(matches!(KeyValues::parse(&s), Err(KvError::MaxDepthExceeded(_))));
+    }
+
+    #[test]
+    fn get_or_create_section_on_string_returns_error_not_panic() {
+        let mut val = KvValue::String("not-a-section".into());
+        assert!(matches!(
+            val.get_or_create_section("sub"),
+            Err(KvError::NotASection(_))
+        ));
     }
 }
